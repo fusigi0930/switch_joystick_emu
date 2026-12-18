@@ -1,23 +1,34 @@
 #!/bin/bash
 # Reference by https://github.com/milador/XAC-Virtual-Joystick
-# arguments 1:
-#	create: create and insert usb gamepad
-#	none: remove usb gamepad
-#	insert: only insert usb gamepad
+# Usage:
+#   ./switch_pro_joystick create [combo|switch|km]  (default: combo)
+#   ./switch_pro_joystick insert                    (re-attach UDC)
+#   ./switch_pro_joystick none                      (detach UDC)
+#   ./switch_pro_joystick destroy                   (detach & remove gadget)
 
+GADGET_DIR=/sys/kernel/config/usb_gadget
 SWITCHPRO=switch_pro
-CMD_ARG=$1
+CMD_ARG=${1:-create}
+MODE=${2:-combo}
+
+DESC_JS="05010905A10115002501350045017501950E05091901290E81029502810105012507463B017504950165140939814265009501810126FF0046FF000930093109320935750895048102750895018101C0"
+DESC_KB="05010906A101050719E029E71500250175019508810295017508810395057501050819012905910295017503910395067508150025650507190029658100C0"
+DESC_MS="05010902A1010901A1000509190129031500250195037501810295017505810305010930093109381581257F750895038106C0C0"
 
 function create_dev(){
-  ID=$1
-  PROTO=$2
-  SUBCLASS=$3
-  REPORT_LENG=$4
-  DESC=$5
+  local ID=$1
+  local PROTO=$2
+  local SUBCLASS=$3
+  local REPORT_LENG=$4
+  local DESC=$5
+  local NO_OUT_EP=${6:-0}
   mkdir -p functions/hid.usb${ID}
   echo $PROTO > functions/hid.usb${ID}/protocol
   echo $SUBCLASS > functions/hid.usb${ID}/subclass
   echo $REPORT_LENG > functions/hid.usb${ID}/report_length
+  if [ "$NO_OUT_EP" == "1" ] && [ -f functions/hid.usb${ID}/no_out_endpoint ]; then
+		echo 1 > functions/hid.usb${ID}/no_out_endpoint
+  fi
   echo $DESC | xxd -r -ps > functions/hid.usb${ID}/report_desc
   ln -s functions/hid.usb${ID} configs/c.1
 }
@@ -25,15 +36,37 @@ function create_dev(){
 function enable() {
 	if [ "$1" == "1" ]; then
 		ls /sys/class/udc > UDC
+		sleep 0.2
+		chmod 666 /dev/hidg* 2>/dev/null
 	else
-		echo "" > UDC
+		echo "" > UDC 2>/dev/null
 	fi
 }
 
+function destroy_gadget() {
+	if [ ! -d "${GADGET_DIR}/${SWITCHPRO}" ]; then
+		return
+	fi
+	cd "${GADGET_DIR}/${SWITCHPRO}"
+	enable 0
+	rm -f configs/c.1/hid.usb* 2>/dev/null
+	rmdir configs/c.1/strings/0x409 2>/dev/null
+	rmdir configs/c.1 2>/dev/null
+	rmdir functions/hid.usb* 2>/dev/null
+	rmdir strings/0x409 2>/dev/null
+	cd "${GADGET_DIR}"
+	rmdir "${SWITCHPRO}" 2>/dev/null
+}
+
 # Create joystick gadget
-cd /sys/kernel/config/usb_gadget/
+cd $GADGET_DIR
 mkdir -p ${SWITCHPRO}
 cd ${SWITCHPRO}
+
+if [ "$CMD_ARG" == "destroy" ]; then
+	destroy_gadget
+	exit 0
+fi
 
 if [ "$CMD_ARG" == "create"  ]; then
 	# Define USB specification
@@ -53,24 +86,41 @@ if [ "$CMD_ARG" == "create"  ]; then
 	echo "HORIPAD S" > strings/0x409/product
 
 	# Create configuration file
-	mkdir configs/c.1
-	mkdir configs/c.1/strings/0x409
-
+	mkdir -p configs/c.1/strings/0x409
 	echo 0x80 > configs/c.1/bmAttributes
 	echo 500 > configs/c.1/MaxPower # 200 mA
-	echo "Switch Pro configuration" > configs/c.1/strings/0x409/configuration
+	echo "Switch Pro Config (${MODE})" > configs/c.1/strings/0x409/configuration
 
 	# from cyber-gyro gampad
 	#create_dev 0 0 0 160 "050115000904a1018530050105091901290a150025017501950a5500650081020509190b290e150025017501950481027501950281030b01000100a1000b300001000b310001000b320001000b35000100150027ffff0000751095048102c00b39000100150025073500463b0165147504950181020509190f2912150025017501950481027508953481030600ff852109017508953f8103858109027508953f8103850109037508953f9183851009047508953f9183858009057508953f9183858209067508953f9183c0"
 	# from cyber-gyro gamepad
 	#create_dev 1 0 0 8 "05010904a101a10275089505150026ff00350046ff00093209350930093109008102750495012507463b0165140939814265007501950c2501450105091901290c81020600ff750195082501450109018102c0a1027508950846ff0026ff0009029102750895040902b102c0c0"
 	#create_dev 2 0 0 3 "05010904a101150025013500450175019510050919012910810205012507463b017504950165140939814265009501810126ff0046ff0009300931093209357508950481020600ff0920950181020a212695089102c0"
-	create_dev 3 0 0 64 "05010905A10115002501350045017501950E05091901290E81029502810105012507463B017504950165140939814265009501810126FF0046FF000930093109320935750895048102750895018101C0"
+	case "$MODE" in
+		combo)
+			create_dev 0 0 0 64 "$DESC_JS" 0
+			create_dev 1 1 1 8  "$DESC_KB" 0
+			create_dev 2 2 1 4  "$DESC_MS" 1
+			;;
+		switch)
+			create_dev 0 0 0 64 "$DESC_JS" 0
+			;;
+		km)
+			create_dev 0 1 1 8  "$DESC_KB" 0
+			create_dev 1 2 1 4  "$DESC_MS" 1
+			;;
+		*)
+			echo "what? $MODE (only support combo|switch|km)"
+			destroy_gadget
+			exit 1
+	esac
 
 	# Activate device
 	enable 1
 elif [ "$CMD_ARG" == "insert" ]; then
+	cd "${GADGET_DIR}/${SWITCHPRO}"
 	enable 1
 elif [ "$CMD_ARG" == "none" ]; then
+	cd "${GADGET_DIR}/${SWITCHPRO}"
 	enable 0
 fi

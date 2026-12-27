@@ -18,13 +18,17 @@ CJoyStick::~CJoyStick() {
 		m_nfd = -1;
 	}
 }
-void CJoyStick::init() {
+bool CJoyStick::init() {
 	m_vtReportData.reserve(REPORT_LENG);
 	std::fill_n(m_vtReportData.begin(), REPORT_LENG, 0);
 	close();
 	if (!m_szDev.empty()) {
 		m_nfd = ::open(m_szDev.c_str(), O_RDWR);
+		if (-1 == m_nfd || 0 == m_nfd) {
+			return false;
+		}
 	}
+	return true;
 }
 
 void CJoyStick::xferData(char *data, int leng) {

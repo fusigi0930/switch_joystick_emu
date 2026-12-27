@@ -8,4 +8,5 @@ sudo echo "dwc2" >> /etc/modules
 sudo echo "libcomposite" >> /etc/modules
 sudo echo "g_multi" >> /etc/modules
 
-sudo apt install libreadline-dev git gcc g++
+sudo apt update
+sudo apt install -y libreadline-dev git gcc g++ libavahi-client-dev libavahi-common-dev pkg-config

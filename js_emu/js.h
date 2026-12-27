@@ -22,7 +22,7 @@ public:
 	void setDev(std::string dev);
 	void xferData(char *data, int leng);
 
-	virtual void init();
+	virtual bool init();
 	virtual void resetJoyStick();
 	virtual void resetData();
 	virtual int sendReport();

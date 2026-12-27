@@ -5,17 +5,19 @@
 #include <chrono>
 #include <mutex>
 
-#include <getopt.h>
-
 #include <sys/socket.h>
 #include <sys/syslog.h>
 #include <netinet/in.h>
+#include <arpa/inet.h>
 
 #include <unistd.h>
 
 #include "js.h"
 #include "clua.h"
 #include "cmd.h"
+#include "argparse.hpp"
+#include "debug.h"
+#include "net_broadcast.h"
 
 #define JS_DEV "/dev/hidg0"
 
@@ -24,14 +26,8 @@ enum ESTATUS {
 	STATUS_RUNNING,
 };
 
-#define SOPS "s:t:c:"
-option long_options[] = {
-	{"server", 1, 0, 's'},
-	{"test", 1, 0, 't'},
-	{0, 0, 0, 0},
-};
-
 CJoyStick *g_js = nullptr;
+CNetBC *g_netbc = nullptr;
 
 int g_nPort = 0;
 int g_sock = -1;
@@ -73,6 +69,7 @@ static void cmdRun() {
 		g_pLua->setJoyStick(g_js);
 
 		std::string szFile = g_pCmd->getAppendParam(PARAM_CMD);
+		DMSG("run file: %s\n", szFile.c_str());
 		g_pLua->runFile(szFile);
 
 		std::cout << "run file finished" << std::endl;
@@ -95,6 +92,7 @@ static void cmdAction() {
 	CLua lua;
 	lua.setJoyStick(g_js);
 	std::string szCmd = g_pCmd->getAppendParam(PARAM_CMD);
+	DMSG("run action: %s\n", szCmd.c_str());
 	lua.runString(szCmd.c_str());
 }
 
@@ -184,64 +182,155 @@ static void startPcXferServer() {
 	});
 }
 
+static void sendCmd(std::string szServer, std::string szCmd) {
+		// seperate the ip address and port
+		size_t p = szServer.find(':');
+		if (std::string::npos == p) {
+			std::cerr << "invalid ip address and port format" << std::endl;
+			
+			return;
+		}
+
+		std::string ip = szServer.substr(0, p);
+		int nPort = std::stoi(szServer.substr(p+1));
+		std::cout << "sending command to ip: " << ip << ", port: " << nPort << " ..." << std::endl;
+
+		sockaddr_in in = {0};
+		in.sin_family = AF_INET;
+		in.sin_port = htons(nPort);
+		in.sin_addr.s_addr = inet_addr(ip.c_str());
+
+		int sock = socket(AF_INET, SOCK_STREAM, 0);
+		if (0 > sock) {
+			std::cerr << "create network socket failed" << std::endl;
+			return;
+		}
+
+		if (0 > connect(sock, reinterpret_cast<sockaddr*>(&in), sizeof(in))) {
+			std::cerr << "connect failed" << std::endl;
+			close(sock);
+			return;
+		}
+
+		// send command
+		send(sock, szCmd.c_str(), szCmd.length(), 0);
+		close(sock);
+}
+
+
 int main(int argc, char* argv[]) {
-	g_js = new CJoyStick(JS_DEV);
 
-	if (nullptr == g_js) {
-		std::cout << "allocate joystick control memory failed" << std::endl;
-		return -1;
+	argparse::ArgumentParser args("js_emu");
+	auto &mode = args.add_mutually_exclusive_group(true);
+	mode.add_argument("-s", "--server").help("create a network service for receiving command from the remote computer or tools").scan<'i', int>();
+	mode.add_argument("-t", "--test").help("run the test command for the joy sticket gadget");
+	args.add_group("client command options");
+	args.add_argument("-c", "--cmd").help("send the js command to the server");
+	mode.add_argument("--ip").help("the server ip address and port number");
+
+	try {
+		args.parse_args(argc, argv);
+	} catch(const std::runtime_error &err) {
+		std::cerr << err.what() << std::endl;
+		std::cerr << args;
+		return 1;
 	}
-	g_js->init();
-	g_js->resetJoyStick();
-	g_js->resetData();
 
-	int c, index;
-	while (1) {
-		c = getopt_long(argc, argv, SOPS, long_options, &index);
-		if (-1 == c) break;
+	bool bServer = false;
+	std::string szCmd, szTest, szIp;
+	if (args.is_used("--server")) {
+		g_nPort = args.get<int>("--server");
+		bServer = true;
+	}
+	if (args.is_used("--test")) {
+		szTest = args.get<std::string>("--test");
+	}
+	if (args.is_used("--ip")) {
+		szIp = args.get<std::string>("--ip");
+	}
+	if (args.is_used("--cmd")) {
+		szCmd = args.get<std::string>("--cmd");
+	}
+	if (!szIp.empty() && !szCmd.empty()) {
+		std::cout << "send command to the joy emu server..." << std::endl;
+		sendCmd(szIp, szCmd);
+		return 0;
+	}
+	else if ((!szIp.empty() && szCmd.empty()) || (szIp.empty() && !szCmd.empty())) {
+		std::cerr << "lost ip address or command..." << std::endl;
+		return 0;
+	}
 
-		switch(c) {
-			default: break;
-			case 's':
-				std::cout << "starting jsemu server...." << std::endl;
-				g_nPort = std::stoi(reinterpret_cast<char*>(optarg));
+	if (bServer) {
+		g_netbc = new CNetBC(g_nPort);
+		g_netbc->start();
+		g_netbc->enable(true);
+		g_js = new CJoyStick(JS_DEV);
+		if (nullptr == g_js) {
+			std::cout << "allocate joystick control memory failed" << std::endl;
+			return -1;
+		}
+		g_js->init();
+		g_js->resetJoyStick();
+		g_js->resetData();
 
-				startPcXferServer();
-				start_server();
-				if (nullptr != g_serverThread) {
-					g_serverThread->join();
-				}
+		std::cout << "starting jsemu server on port: " << g_nPort << " ...." << std::endl;
 
-				if (nullptr != g_pcXferThread) {
-					g_pcXferThread->join();
-				}
+		startPcXferServer();
+		start_server();
+		if (nullptr != g_serverThread) {
+			g_serverThread->join();
+		}
 
-				if (-1 != g_sock) {
-					::close(g_sock);
-					g_sock = -1;
-				}
+		if (nullptr != g_pcXferThread) {
+			g_pcXferThread->join();
+		}
 
-				if (-1 != g_pc_xfer_sock) {
-					::close(g_pc_xfer_sock);
-					g_pc_xfer_sock = -1;
-				}
-				break;
-			case 't': {
+		if (-1 != g_sock) {
+			::close(g_sock);
+			g_sock = -1;
+		}
+
+		if (-1 != g_pc_xfer_sock) {
+			::close(g_pc_xfer_sock);
+			g_pc_xfer_sock = -1;
+		}
+
+		if (nullptr != g_runThread) g_runThread->detach();
+		RELEASEMEM(g_runThread);
+		RELEASEMEM(g_serverThread);
+		RELEASEMEM(g_pcXferThread);
+		RELEASEMEM(g_pCmd);
+		RELEASEMEM(g_pLua);
+		g_js->close();
+		RELEASEMEM(g_js);
+		RELEASEMEM(g_netbc);
+	}
+	else {
+		g_js = new CJoyStick(JS_DEV);
+		if (!szTest.empty()) {
+			if (nullptr == g_js) {
+				std::cout << "allocate joystick control memory failed" << std::endl;
+				return -1;
+			}
+			if (g_js->init()) {
+				g_js->resetJoyStick();
+				g_js->resetData();
+
 				CLua lua;
 				lua.setJoyStick(g_js);
-				lua.runString(reinterpret_cast<char*>(optarg));
-			}	break;
+				lua.runString(szTest);			
+			}
 		}
+		if (!szCmd.empty() && !szIp.empty()) {
+			std::cout << "sending command to joystick server..." << std::endl;
+			sendCmd(szIp, szCmd);
+		}
+		g_js->close();
+		RELEASEMEM(g_js);
 	}
 
-	g_js->close();
-	if (nullptr != g_runThread) g_runThread->detach();
-	RELEASEMEM(g_runThread);
-	RELEASEMEM(g_serverThread);
-	RELEASEMEM(g_pcXferThread);
-	RELEASEMEM(g_pCmd);
-	RELEASEMEM(g_pLua);
-	RELEASEMEM(g_js);
+
 
 	return 0;
 }

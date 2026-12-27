@@ -25,6 +25,7 @@ SRCS += $(PROJ_DIR)/js.cpp
 SRCS += $(PROJ_DIR)/clua.cpp
 SRCS += $(PROJ_DIR)/cluafunc.cpp
 SRCS += $(PROJ_DIR)/cmd.cpp
+SRCS += $(PROJ_DIR)/net_broadcast.cpp
 
 INC :=
 INC += -I$(PROJ_DIR)
@@ -41,20 +42,24 @@ else
 	OPTIM += -O3
 endif
 
+ifeq ($(LUA_DEBUG),1)
+	DEFINES += -DLUA_DEBUG
+endif
+
 CXXFLAGS :=
 CXXFLAGS += -Wno-unused-variable -MMD -MP
 CXXFLAGS += -Wall -Wextra
 CXXFLAGS += -Wno-unused-parameter
 CXXFLAGS += -Wno-unused-function
 CXXFLAGS += -Wno-missing-field-initializers
-CXXFLAGS += -std=c++11
+CXXFLAGS += -std=c++17
 CXXFLAGS += -fno-inline
 CXXFLAGS += -fPIE
 CXXFLAGS += $(INC) $(DEFINES) $(OPTIM)
 
 LIBDIR := -L$(PROJ_DIR)/lua-5.3.2/src
 
-LIBS := $(LIBDIR) -llua -ldl
+LIBS := $(LIBDIR) -llua -ldl -lavahi-client -lavahi-common
 
 LDFLAGS :=
 LDFLAGS += -pthread
